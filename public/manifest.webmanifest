@@ -1,0 +1,19 @@
+{
+  "id": "neo-mei",
+  "name": "NEO MEI",
+  "short_name": "NEO MEI",
+  "description": "Pequeno negócio. Grande gestão. Plataforma profissional de gestão financeira, comercial e fiscal para MEI desenvolvida pela NeoDigital.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#7C3AED",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "name": "neo-mei",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview",
+    "clean": "rm -rf dist",
+    "lint": "tsc --noEmit",
+    "test": "tsx --test src/services/financial/financialCalculationService.test.ts src/services/financial/idempotencySecurity.test.ts src/services/financial/qa202IndependentHomologation.test.ts src/services/export/exportService.test.ts src/services/persistence/storageMigration.test.ts src/services/persistence/supabaseClient.test.ts"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@vitejs/plugin-react": "6.3.1",
+    "lucide-react": "0.546.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "recharts": "3.11.3",
+    "vite": "8.4.4"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "tailwindcss": "4.3.5",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
+  }
+}

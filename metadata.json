@@ -1,0 +1,8 @@
+{
+  "name": "NEO MEI",
+  "description": "Pequeno negócio. Grande gestão. Plataforma profissional de gestão financeira, comercial e fiscal para microempreendedores individuais brasileiros, desenvolvida pela NeoDigital.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
