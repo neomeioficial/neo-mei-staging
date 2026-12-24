@@ -66,6 +66,128 @@ function readRepoFile(relativePath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relativePath), 'utf8');
 }
 
+function normalizeLineEndingsToLf(content: string): string {
+  return content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+function sha256NormalizedLf(content: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(normalizeLineEndingsToLf(content), 'utf8')
+    .digest('hex');
+}
+
+const HOMOLOGATED_SQL_SHA256: Readonly<Record<string, string>> = {
+  'supabase/migrations/001_neo_mei_initial_schema.sql':
+    '80505921e9449f9b6d1f3d3d69740c7d9e6a16e883ec9e506453e596dc61a9bf',
+  'supabase/migrations/002_qa2_phase1_security_integrity.sql':
+    '544a65b5966b3fb3725fde4d0f13b7f4613d1ff8a9ab3ac6cfc147c68f9da210',
+  'supabase/rollbacks/002_rollback.sql':
+    'd88b21c8b85d8845343183a607415998c3d197796a5f86ce814f0ec4bfaaae8d',
+  'supabase/verification/001_post_install_checks.sql':
+    'be5dd2b824ef76652dd5054c7c7cb4e7d6436699dcdf08988933aca1a5dc5707',
+  'supabase/verification/002_phase1_post_install_checks.sql':
+    'f71a295a1e0ba177cdda0f49df945bec6fe688d0aa4fb775e82b05bdf25af00d',
+};
+
+/**
+ * Remove comentários SQL (`-- ...` e `/* ... *\/`, incluindo blocos aninhados do PostgreSQL)
+ * após normalizar quebras de linha CRLF/CR para LF, preservando literais entre aspas simples
+ * e identificadores entre aspas duplas. Comentários de bloco são substituídos por espaço para
+ * impedir concatenação indevida de tokens (ex.: `DROP/*x*\/TABLE` continua sendo detectado).
+ */
+function stripSqlComments(sql: string): string {
+  const input = normalizeLineEndingsToLf(sql);
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < input.length) {
+    const ch = input[i];
+    const next = input[i + 1];
+
+    // String literal SQL ('...' com escape '')
+    if (ch === "'") {
+      out.push(ch);
+      i += 1;
+      while (i < input.length) {
+        out.push(input[i]);
+        if (input[i] === "'") {
+          if (input[i + 1] === "'") {
+            out.push("'");
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    // Identificador SQL ("..." com escape "")
+    if (ch === '"') {
+      out.push(ch);
+      i += 1;
+      while (i < input.length) {
+        out.push(input[i]);
+        if (input[i] === '"') {
+          if (input[i + 1] === '"') {
+            out.push('"');
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    // Comentário de linha (-- até \n ou EOF)
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < input.length && input[i] !== '\n') {
+        i += 1;
+      }
+      if (i < input.length && input[i] === '\n') {
+        out.push('\n');
+        i += 1;
+      }
+      continue;
+    }
+
+    // Comentário de bloco (/* ... */ com suporte a aninhamento PostgreSQL)
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < input.length && depth > 0) {
+        if (input[i] === '/' && input[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+        } else if (input[i] === '*' && input[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      out.push(' ');
+      continue;
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  return out.join('');
+}
+
+function containsExecutableDropTable(sql: string): boolean {
+  return /\bdrop\s+table\b/i.test(stripSqlComments(sql));
+}
+
 // ============================================================================
 // QA 2.0.3 — SUÍTE DE REGRESSÃO E HOMOLOGAÇÃO DOS 9 DEFEITOS CORRIGIDOS
 // Valida de forma executável a correção integral de DEFECT-01 a DEFECT-09
@@ -700,12 +822,17 @@ test('QA 2.0.3/2.0.4 [DEFECT-08 / P2 CORRIGIDO]: 002_rollback.sql fica FORA de s
   const rollbackSql = readRepoFile('supabase/rollbacks/002_rollback.sql');
   const migrationDoc = readRepoFile('docs/quality-assurance-2.0/DATABASE_MIGRATIONS.md');
 
-  // Nenhum comando executável DROP TABLE destrutivo (ignorando comentários SQL)
-  const rollbackExecutableSql = rollbackSql
-    .split('\n')
-    .map((line) => line.replace(/--.*$/, ''))
-    .join('\n');
-  assert.doesNotMatch(rollbackExecutableSql, /\bdrop\s+table\b/i);
+  // Nenhum comando executável destrutivo (ignorando comentários SQL `--` e `/* */`, inclusive em CRLF)
+  const rollbackExecutableSql = stripSqlComments(rollbackSql);
+  assert.equal(
+    containsExecutableDropTable(rollbackSql),
+    false,
+    '002_rollback.sql não pode conter DROP TABLE executável'
+  );
+  assert.doesNotMatch(
+    rollbackExecutableSql,
+    /\b(?:drop\s+table|drop\s+schema|truncate\s+table)\b/i
+  );
 
   const triggersToDrop = [
     'trg_customers_guard_protected',
@@ -991,13 +1118,15 @@ test('QA 2.0.4 [Verificação 1.3 / PostgreSQL proconfig + rls_auto_enable]: 001
   const check001 = readRepoFile('supabase/verification/001_post_install_checks.sql');
   const check002 = readRepoFile('supabase/verification/002_phase1_post_install_checks.sql');
 
-  // 1. Migração histórica 001 permanece byte-a-byte intacta
-  const hash001 = crypto.createHash('sha256').update(m001, 'utf8').digest('hex');
-  assert.equal(
-    hash001,
-    '80505921e9449f9b6d1f3d3d69740c7d9e6a16e883ec9e506453e596dc61a9bf',
-    'A migração histórica 001_neo_mei_initial_schema.sql não pode ser modificada'
-  );
+  // 1. Todos os cinco arquivos SQL homologados preservam exatamente o SHA-256 original (normalizado em LF)
+  for (const [relativePath, expectedHash] of Object.entries(HOMOLOGATED_SQL_SHA256)) {
+    const actualHash = sha256NormalizedLf(readRepoFile(relativePath));
+    assert.equal(
+      actualHash,
+      expectedHash,
+      `O arquivo SQL homologado ${relativePath} divergiu do SHA-256 esperado (normalizado em LF)`
+    );
+  }
 
   // Extrai dinamicamente todas as funções SECURITY DEFINER das migrações 001 e 002
   const extractSecdefNames = (sql: string): string[] => {
@@ -1077,4 +1206,71 @@ test('QA 2.0.4 [Frontend Staging]: faixa discreta, prefixo [STAGING], noindex + 
   assert.match(appCtxSrc, /const redirectTo = `\$\{window\.location\.origin\}\$\{window\.location\.pathname\}`;/);
 });
 
+test('QA 2.0.4 [Regressão Integridade SQL / CRLF + Comentários]: aceita LF/CRLF equivalentes, rejeita alteração real no SQL e distingue DROP TABLE em comentários vs instruções executáveis', () => {
+  // 1. Arquivos LF e CRLF equivalentes produzem o mesmo SHA-256 homologado
+  for (const [relativePath, expectedHash] of Object.entries(HOMOLOGATED_SQL_SHA256)) {
+    const lfContent = normalizeLineEndingsToLf(readRepoFile(relativePath));
+    const crlfContent = lfContent.replace(/\n/g, '\r\n');
 
+    assert.equal(
+      sha256NormalizedLf(lfContent),
+      expectedHash,
+      `${relativePath} em LF deve corresponder ao hash homologado`
+    );
+    assert.equal(
+      sha256NormalizedLf(crlfContent),
+      expectedHash,
+      `${relativePath} em CRLF equivalente deve corresponder ao mesmo hash homologado`
+    );
+
+    // 2. Qualquer alteração real no SQL (mesmo mínima) continua sendo rejeitada
+    assert.notEqual(
+      sha256NormalizedLf(`${lfContent} `),
+      expectedHash,
+      `Alteração real em ${relativePath} (LF) deve falhar na validação SHA-256`
+    );
+    assert.notEqual(
+      sha256NormalizedLf(`${crlfContent}\r\n-- alteracao nao autorizada`),
+      expectedHash,
+      `Alteração real em ${relativePath} (CRLF) deve falhar na validação SHA-256`
+    );
+  }
+
+  // 3. DROP TABLE dentro de comentários (LF, CRLF, bloco e bloco aninhado) NÃO gera falso positivo
+  const rollbackLf = normalizeLineEndingsToLf(readRepoFile('supabase/rollbacks/002_rollback.sql'));
+  const rollbackCrlf = rollbackLf.replace(/\n/g, '\r\n');
+  assert.equal(containsExecutableDropTable(rollbackLf), false);
+  assert.equal(containsExecutableDropTable(rollbackCrlf), false);
+
+  const safeCommentCases = [
+    '-- NÃO executa DROP TABLE em nenhuma tabela\nBEGIN;\nCOMMIT;\n',
+    '-- NÃO executa DROP TABLE em nenhuma tabela\r\nBEGIN;\r\nCOMMIT;\r\n',
+    '/* Política: nunca usar DROP TABLE public.transactions; */\r\nSELECT 1;',
+    '/* bloco externo /* interno DROP TABLE public.companies; */ ainda comentário DROP TABLE */\nSELECT 1;',
+    "DO $$\r\nBEGIN\r\n  -- comentário interno: DROP TABLE public.users;\r\n  PERFORM 1;\r\nEND;\r\n$$;",
+  ];
+  for (const sql of safeCommentCases) {
+    assert.equal(
+      containsExecutableDropTable(sql),
+      false,
+      `Comentário SQL não deve gerar falso positivo: ${sql}`
+    );
+  }
+
+  // 4. DROP TABLE executável continua sendo detectado em qualquer formato (LF, CRLF, inline, multilinha, ofuscado)
+  const dangerousExecutableCases = [
+    'BEGIN;\nDROP TABLE public.platform_settings;\nCOMMIT;',
+    'BEGIN;\r\n-- comentário antes\r\ndrop table if exists public.transactions cascade;\r\nCOMMIT;',
+    'BEGIN;\r\nDROP\r\n  TABLE public.companies;\r\nCOMMIT;',
+    'BEGIN;\nDROP/* tentativa de evasão */TABLE public.users;\nCOMMIT;',
+    "SELECT '-- não é comentário'; DROP TABLE public.audit_logs;",
+    'DO $$\r\nBEGIN\r\n  DROP TABLE public.customers;\r\nEND;\r\n$$;',
+  ];
+  for (const sql of dangerousExecutableCases) {
+    assert.equal(
+      containsExecutableDropTable(sql),
+      true,
+      `DROP TABLE executável precisa ser detectado: ${sql}`
+    );
+  }
+});
